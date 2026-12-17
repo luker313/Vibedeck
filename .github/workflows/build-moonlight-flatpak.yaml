@@ -1,0 +1,137 @@
+# Adapted from Nonary/moonlight-qt .github/workflows/build-flatpak.yml at d3c96b9fc50d01211b4c29d9068d2698d1799029.
+name: Build patched Moonlight Flatpak
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      ci_version:
+        required: true
+        type: string
+    outputs:
+      source_sha:
+        value: ${{ jobs.build.outputs.source_sha }}
+
+jobs:
+  build:
+    outputs:
+      source_sha: ${{ steps.patched-source.outputs.source_sha }}
+    timeout-minutes: 90
+    runs-on: ubuntu-22.04
+    env:
+      CI_VERSION: ${{ inputs.ci_version }}
+      CCACHE_DIR: ${{ github.workspace }}/.flatpak-builder/ccache
+    steps:
+      - name: Check out the Vibedeck patches
+        uses: actions/checkout@v6
+        with:
+          path: vibedeck-sources
+          persist-credentials: false
+      - name: Stage build inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/vibedeck-build"
+          cp -a vibedeck-sources/patches/controller-identity "$RUNNER_TEMP/vibedeck-build/patches"
+          cp vibedeck-sources/scripts/prepare_controller_moonlight.py "$RUNNER_TEMP/vibedeck-build/"
+      - name: Check out the pinned Nonary Moonlight source
+        uses: actions/checkout@v6
+        with:
+          repository: Nonary/moonlight-qt
+          ref: d3c96b9fc50d01211b4c29d9068d2698d1799029
+          submodules: recursive
+          persist-credentials: false
+      - name: Apply the controller identity patches
+        id: patched-source
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/vibedeck-build/prepare_controller_moonlight.py"
+          source_sha=$(python3 "$script" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/vibedeck-build/patches")
+          echo "SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+      - name: Name the Flatpak bundle
+        run: |
+          echo "FLATPAK_BUNDLE=Moonlight-VRR-$CI_VERSION-linux-x86_64.flatpak" >> "$GITHUB_ENV"
+
+      - name: Install Flatpak build environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak xvfb weston
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.flatpak.Builder org.kde.Sdk//6.10 org.kde.Platform//6.10
+      - name: Detect Flatpak build resources and SDK identity
+        id: flatpak-sdk
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_linux_build_budget.py
+          python3 scripts/linux-build-budget.py
+          sdk_commit=$(flatpak info --user --show-commit org.kde.Sdk//6.10)
+          runtime_commit=$(flatpak info --user --show-commit org.kde.Platform//6.10)
+          printf 'FLATPAK_BUILD_SDK_COMMIT=%s\nFLATPAK_BUILD_RUNTIME_COMMIT=%s\n' "$sdk_commit" "$runtime_commit" >> "$GITHUB_ENV"
+          { printf '%s\n' "$ImageOS" "$ImageVersion"; uname -m; flatpak --version; flatpak info --user --show-commit org.flatpak.Builder; printf '%s\n' "$sdk_commit" "$runtime_commit"; } > flatpak-sdk-fingerprint.txt
+          flatpak run --command=ccache org.kde.Sdk//6.10 --version
+          echo "abi=$(sha256sum flatpak-sdk-fingerprint.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore SDK and manifest keyed compiler cache
+        id: flatpak-ccache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .flatpak-builder/ccache
+          key: flatpak-ccache-v1-${{ runner.arch }}-${{ steps.flatpak-sdk.outputs.abi }}-${{ hashFiles('packaging/flatpak/**', 'app/deploy/linux/appimage/*.patch', '.github/workflows/build-flatpak.yml', 'scripts/prepare-flatpak.py') }}-${{ github.sha }}
+          restore-keys: |
+            flatpak-ccache-v1-${{ runner.arch }}-${{ steps.flatpak-sdk.outputs.abi }}-${{ hashFiles('packaging/flatpak/**', 'app/deploy/linux/appimage/*.patch', '.github/workflows/build-flatpak.yml', 'scripts/prepare-flatpak.py') }}-
+      - name: Pin the manifest and apply the common-code patches in Flatpak Builder
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare-flatpak.py "$SOURCE_SHA" "$CI_VERSION" --local-source "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("packaging/flatpak/com.moonlight_stream.Moonlight.json")
+          manifest = json.loads(path.read_text())
+          module = next(item for item in manifest["modules"] if item["name"] == "moonlight")
+          module["sources"].append({
+              "type": "patch",
+              "path": "vibedeck-controller-identity.patch",
+              "strip-components": 1,
+          })
+          path.write_text(json.dumps(manifest, indent=4) + "\n")
+          PY
+      - name: Build Flatpak
+        run: |
+          dbus-run-session -- flatpak run --filesystem="$GITHUB_WORKSPACE":rw \
+            --env=CCACHE_DIR="$CCACHE_DIR" --env=CCACHE_MAXSIZE=512M org.flatpak.Builder --user --force-clean --sandbox --ccache --jobs="$BUILD_JOBS" --rebuild-on-sdk-change \
+            --install-deps-from=flathub --repo=flatpak-repo flatpak-build \
+            packaging/flatpak/com.moonlight_stream.Moonlight.json
+          flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+            flatpak-repo "$FLATPAK_BUNDLE" \
+            com.moonlight_stream.Moonlight master
+      - name: Verify exported Flatpak source and Vulkan timing
+        run: python3 scripts/verify-flatpak.py flatpak-build/files "$SOURCE_SHA" "$CI_VERSION"
+      - name: Install exported bundle and verify isolated launch
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          export FLATPAK_USER_DIR="$RUNNER_TEMP/nightly-flatpak-user"
+          dbus-run-session -- flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          dbus-run-session -- flatpak install --user -y flathub org.kde.Platform//6.10
+          dbus-run-session -- flatpak install --user --noninteractive -y "./$FLATPAK_BUNDLE"
+          flatpak info --user --show-ref com.moonlight_stream.Moonlight//master | grep -Fx app/com.moonlight_stream.Moonlight/x86_64/master
+          flatpak info --user --show-runtime com.moonlight_stream.Moonlight//master | grep -Fx org.kde.Platform/x86_64/6.10
+          installed=$(flatpak info --user --show-location com.moonlight_stream.Moonlight//master)
+          python3 scripts/verify-flatpak.py "$installed/files" "$SOURCE_SHA" "$CI_VERSION"
+          dbus-run-session -- xvfb-run -a flatpak run --user --env=QT_QPA_PLATFORM=xcb com.moonlight_stream.Moonlight//master --version > installed-version.txt
+          grep -Fx "Moonlight $CI_VERSION" installed-version.txt
+          bash scripts/smoke-linux-wayland.sh flatpak run --user --env=QT_QPA_PLATFORM=wayland com.moonlight_stream.Moonlight//master --version > installed-wayland-version.txt
+          grep -Fx "Moonlight $CI_VERSION" installed-wayland-version.txt
+          echo 'Installed exported x86_64 bundle, source/version, runtime and sandboxed launch verified.'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Moonlight-Flatpak-${{ env.CI_VERSION }}
+          path: ${{ env.FLATPAK_BUNDLE }}
+          compression-level: 0
+          if-no-files-found: error
+      - name: Save verified Flatpak compiler cache
+        if: success() && (github.ref_name == github.event.repository.default_branch || (github.repository == 'Nonary/moonlight-qt' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')) && steps.flatpak-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .flatpak-builder/ccache
+          key: ${{ steps.flatpak-ccache.outputs.cache-primary-key }}

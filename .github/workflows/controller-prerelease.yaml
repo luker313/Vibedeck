@@ -1,0 +1,131 @@
+name: Publish controller identity prerelease
+
+on:
+  push:
+    branches: ['release/v*-untested']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibedeck-controller-prerelease
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    if: startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      moonlight_version: ${{ steps.version.outputs.moonlight_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify prerelease version and source
+        id: version
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          from pathlib import Path
+          import re
+
+          version = json.loads(Path("package.json").read_text())["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-untested", version):
+              raise SystemExit("Expected an untested prerelease version in package.json.")
+          tag = "v" + version
+          branch = os.environ["GITHUB_REF_NAME"]
+          if branch not in {"main", f"release/{tag}"}:
+              raise SystemExit("Release branch and package version differ.")
+          print(f"release_tag={tag}")
+          print("moonlight_version=6.2.0-vrr18.1")
+          PY
+
+  plugin:
+    needs: setup
+    uses: ./.github/workflows/build.yaml
+
+  appimage:
+    needs: setup
+    uses: ./.github/workflows/build-moonlight-appimage.yaml
+    with:
+      ci_version: ${{ needs.setup.outputs.moonlight_version }}
+
+  flatpak:
+    needs: setup
+    uses: ./.github/workflows/build-moonlight-flatpak.yaml
+    with:
+      ci_version: ${{ needs.setup.outputs.moonlight_version }}
+
+  publish:
+    name: Publish the untested prerelease
+    needs: [setup, plugin, appimage, flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+      MOONLIGHT_VERSION: ${{ needs.setup.outputs.moonlight_version }}
+      APPIMAGE_SOURCE: ${{ needs.appimage.outputs.source_sha }}
+      FLATPAK_SOURCE: ${{ needs.flatpak.outputs.source_sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: vibedeck
+          path: plugin
+      - uses: actions/download-artifact@v7
+        with:
+          name: Moonlight-LinuxAppImage-${{ env.MOONLIGHT_VERSION }}
+          path: moonlight
+      - uses: actions/download-artifact@v7
+        with:
+          name: Moonlight-Flatpak-${{ env.MOONLIGHT_VERSION }}
+          path: moonlight
+      - name: Verify and name release assets
+        run: |
+          set -euo pipefail
+          [[ "$APPIMAGE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          test "$APPIMAGE_SOURCE" = "$FLATPAK_SOURCE"
+          (cd plugin && sha256sum --check vibedeck.zip.sha256)
+          unzip -tq plugin/vibedeck.zip
+          mkdir release-assets
+          cp plugin/vibedeck.zip plugin/vibedeck.zip.sha256 release-assets/
+          install -m 0755 "moonlight/Moonlight-$MOONLIGHT_VERSION-x86_64.AppImage" \
+            "release-assets/Moonlight-Vibedeck-$RELEASE_TAG-x86_64.AppImage"
+          install -m 0644 "moonlight/Moonlight-VRR-$MOONLIGHT_VERSION-linux-x86_64.flatpak" \
+            "release-assets/Moonlight-Vibedeck-$RELEASE_TAG-x86_64.flatpak"
+          (cd release-assets && sha256sum vibedeck.zip Moonlight-* > SHA256SUMS)
+      - name: Upload and publish the prerelease
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          **Untested prerelease.** Live SteamOS-to-CachyOS streaming and physical controllers still need testing.
+
+          The patched Moonlight client sends each connected controller's model IDs to Vibepollo. Use the [host source patches](https://github.com/$GH_REPO/tree/$GITHUB_SHA/patches/controller-identity) and set Vibepollo's virtual gamepad to **Automatic**.
+
+          - Install \`vibedeck.zip\` through Decky.
+          - Choose the x86-64 AppImage or Flatpak for Moonlight.
+          - Follow the [setup guide](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md#install) for your package and CachyOS host.
+
+          The AppImage and Flatpak were built from the same patched Moonlight source, \`$APPIMAGE_SOURCE\`.
+          EOF
+          if gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,targetCommitish > release-state.json 2>/dev/null; then
+            jq -e --arg source "$GITHUB_SHA" \
+              '.isDraft and .isPrerelease and .targetCommitish == $source' release-state.json >/dev/null
+          else
+            gh release create "$RELEASE_TAG" --draft --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Vibedeck $RELEASE_TAG" --notes-file release-notes.md
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release download "$RELEASE_TAG" --dir verified-assets
+          cmp release-assets/SHA256SUMS verified-assets/SHA256SUMS
+          (cd verified-assets && sha256sum --check SHA256SUMS)
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets --jq '.url'
