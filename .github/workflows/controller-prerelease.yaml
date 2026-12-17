@@ -48,7 +48,7 @@ jobs:
 
   plugin:
     needs: setup
-    uses: ./.github/workflows/build.yaml
+    uses: ./.github/workflows/build-plugin.yaml
 
   appimage:
     needs: setup

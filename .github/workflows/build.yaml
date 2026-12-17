@@ -7,47 +7,13 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   plugin:
-    name: Test and package plugin
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Lint
-        run: pnpm run test
-      - name: Typecheck
-        run: pnpm run typecheck
-      - name: Frontend regression tests
-        run: pnpm run test:frontend
-      - name: Backend regression tests
-        run: pnpm run test:backend
-      - name: Build and package
-        run: pnpm run build:plugin
-      - uses: actions/upload-artifact@v7
-        with:
-          name: vibedeck
-          path: |
-            out/vibedeck.zip
-            out/vibedeck.zip.sha256
-          if-no-files-found: error
+    uses: ./.github/workflows/build-plugin.yaml
 
   release:
     name: Publish tagged prerelease
