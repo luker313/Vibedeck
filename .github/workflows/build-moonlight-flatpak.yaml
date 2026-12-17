@@ -38,6 +38,7 @@ jobs:
         with:
           repository: Nonary/moonlight-qt
           ref: d3c96b9fc50d01211b4c29d9068d2698d1799029
+          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
       - name: Apply the controller identity patches
@@ -81,6 +82,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/prepare-flatpak.py "$SOURCE_SHA" "$CI_VERSION" --local-source "$GITHUB_WORKSPACE"
+          # Sandboxed builds only allow local Git URLs under the manifest directory.
+          source_repo="$GITHUB_WORKSPACE/packaging/flatpak/vibedeck-moonlight.git"
+          git init --bare --quiet "$source_repo"
+          git push "$source_repo" "$SOURCE_SHA:refs/heads/vibedeck-source"
+          git -C "$source_repo" symbolic-ref HEAD refs/heads/vibedeck-source
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -88,6 +94,7 @@ jobs:
           path = Path("packaging/flatpak/com.moonlight_stream.Moonlight.json")
           manifest = json.loads(path.read_text())
           module = next(item for item in manifest["modules"] if item["name"] == "moonlight")
+          module["sources"][0]["url"] = (path.parent / "vibedeck-moonlight.git").resolve().as_uri()
           module["sources"].append({
               "type": "patch",
               "path": "vibedeck-controller-identity.patch",

@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: vibedeck-controller-prerelease
-  cancel-in-progress: false
-
 jobs:
   setup:
     if: startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/main'
@@ -66,6 +62,9 @@ jobs:
     name: Publish the untested prerelease
     needs: [setup, plugin, appimage, flatpak]
     runs-on: ubuntu-latest
+    concurrency:
+      group: vibedeck-controller-prerelease
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
