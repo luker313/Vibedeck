@@ -1,6 +1,6 @@
 {
   "name": "vibedeck",
-  "version": "0.1.4",
+  "version": "0.1.5-untested",
   "description": "Display-aware MoonDeck fork for Nonary's Vibepollo and VRR Moonlight.",
   "type": "module",
   "scripts": {

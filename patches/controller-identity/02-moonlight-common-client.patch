@@ -1,0 +1,141 @@
+diff --git a/src/InputStream.c b/src/InputStream.c
+index e8ee587..70ed0e6 100644
+--- a/src/InputStream.c
++++ b/src/InputStream.c
+@@ -1,4 +1,5 @@
+ #include "Limelight-internal.h"
++#include "ControllerIdentity.h"
+ #include "ControllerSpeakerPcm.h"
+ 
+ static SOCKET inputSock = INVALID_SOCKET;
+@@ -75,7 +76,7 @@ typedef struct _PACKET_HOLDER {
+         NV_HAPTICS_PACKET haptics;
+         SS_TOUCH_PACKET touch;
+         SS_PEN_PACKET pen;
+-        SS_CONTROLLER_ARRIVAL_PACKET controllerArrival;
++        SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET controllerArrival;
+         uint8_t controllerSpeakerBinding[ML_SPEAKER_BIND_SIZE];
+         SS_CONTROLLER_TOUCH_PACKET controllerTouch;
+         SS_CONTROLLER_MOTION_PACKET controllerMotion;
+@@ -652,13 +653,15 @@ static void inputSendThreadProc(void* context) {
+         // Emit the optional binding immediately before its arrival, on the
+         // same reliable controller channel. A failed prefix terminates sending
+         // just like an ordinary packet failure; never send arrival after it.
+-        if (holder->packet.header.magic == LE32(SS_CONTROLLER_ARRIVAL_MAGIC) && holder->speakerOwner) {
++        if ((holder->packet.header.magic == LE32(SS_CONTROLLER_ARRIVAL_MAGIC) ||
++             holder->packet.header.magic == LE32(SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC)) &&
++            holder->speakerOwner) {
+             PACKET_HOLDER binding = {0};
+             binding.channelId = holder->channelId;
+             binding.enetPacketFlags = holder->enetPacketFlags;
+             MlSpeakerPcmBuildBinding(binding.packet.controllerSpeakerBinding,
+                                     ML_SPEAKER_BIND_SIZE,
+-                                    holder->packet.controllerArrival.controllerNumber,
++                                    holder->packet.controllerArrival.arrival.controllerNumber,
+                                     holder->speakerOwner);
+             if (!sendInputPacket(&binding, true)) {
+                 freePacketHolder(holder);
+@@ -1148,11 +1151,14 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
+         // We do not support batching with the legacy controller packet format
+         LC_ASSERT(AppVersionQuad[0] > 3);
+ 
++        // Preserve inventory changes so a disconnect reaches the host before
++        // a new arrival can reuse the same controller number.
+         // Preserve button changes and triggers leaving/returning to rest. Otherwise
+         // a press and release queued before the sender runs collapse into a release.
+         // The virtual Steam Controller also synthesizes a full-pull click at 0xF0.
+         // Preserve that edge too; travel within each range can still be coalesced.
+-        if (holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
++        if (holder->packet.multiController.activeGamepadMask != LE16(activeGamepadMask) ||
++            holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
+             holder->packet.multiController.buttonFlags2 != (IS_SUNSHINE() ? LE16((short)(buttonFlags >> 16)) : 0) ||
+             (holder->packet.multiController.leftTrigger == 0) != (leftTrigger == 0) ||
+             (holder->packet.multiController.rightTrigger == 0) != (rightTrigger == 0) ||
+@@ -1532,7 +1538,8 @@ int LiSendPenEvent(uint8_t eventType, uint8_t toolType, uint8_t penButtons,
+ }
+ 
+ static int sendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask, uint8_t type,
+-                                 uint32_t supportedButtonFlags, uint16_t capabilities, uint64_t speakerOwner) {
++    uint32_t supportedButtonFlags, uint16_t capabilities, uint16_t vendorId, uint16_t productId,
++    uint64_t speakerOwner) {
+     PPACKET_HOLDER holder;
+     int err;
+ 
+@@ -1559,12 +1566,20 @@ static int sendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeG
+         holder->channelId = CTRL_CHANNEL_GAMEPAD_BASE + controllerNumber;
+         holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
+ 
+-        holder->packet.controllerArrival.header.size = BE32(sizeof(SS_CONTROLLER_ARRIVAL_PACKET) - sizeof(uint32_t));
+-        holder->packet.controllerArrival.header.magic = LE32(SS_CONTROLLER_ARRIVAL_MAGIC);
+-        holder->packet.controllerArrival.controllerNumber = controllerNumber;
+-        holder->packet.controllerArrival.type = type;
+-        holder->packet.controllerArrival.capabilities = LE16(capabilities);
+-        holder->packet.controllerArrival.supportedButtonFlags = LE32(supportedButtonFlags);
++        SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET* identified = &holder->packet.controllerArrival;
++        SS_CONTROLLER_ARRIVAL_PACKET* arrival = &identified->arrival;
++        const bool sendIdentity = (SunshineFeatureFlags & SS_FF_CONTROLLER_IDENTITY) && vendorId && productId;
++        const size_t packetSize = sendIdentity ? sizeof(*identified) : sizeof(*arrival);
++        arrival->header.size = BE32(packetSize - sizeof(uint32_t));
++        arrival->header.magic = LE32(sendIdentity ? SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC : SS_CONTROLLER_ARRIVAL_MAGIC);
++        arrival->controllerNumber = controllerNumber;
++        arrival->type = type;
++        arrival->capabilities = LE16(capabilities);
++        arrival->supportedButtonFlags = LE32(supportedButtonFlags);
++        if (sendIdentity) {
++            identified->vendorId = LE16(vendorId);
++            identified->productId = LE16(productId);
++        }
+ 
+         // Binding is a prefix of this admitted arrival, not a separate queue
+         // item. Keep exactly the baseline arrival+MC capacity/allocation cost.
+@@ -1582,8 +1597,9 @@ static int sendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeG
+     return LiSendMultiControllerEvent(controllerNumber, activeGamepadMask, 0, 0, 0, 0, 0, 0, 0);
+ }
+ 
+-int LiSendControllerSpeakerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask,
+-    uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities, uint64_t speakerOwner) {
++int LiSendControllerArrivalEventWithIdentity(uint8_t controllerNumber, uint16_t activeGamepadMask,
++    uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities,
++    uint16_t vendorId, uint16_t productId, uint64_t speakerOwner) {
+     if (!atomic_load_explicit(&initialized, memory_order_acquire)) return -2;
+     if (controllerNumber >= MAX_GAMEPADS) return -1;
+     if (!(IS_SUNSHINE() && ControllerSpeakerPcmCallback && speakerOwner &&
+@@ -1592,13 +1608,19 @@ int LiSendControllerSpeakerArrivalEvent(uint8_t controllerNumber, uint16_t activ
+         if (type == LI_CTYPE_PS) capabilities &= ~LI_CCAP_PS_SPEAKER_PCM;
+     }
+     return sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type,
+-                                      supportedButtonFlags, capabilities, speakerOwner);
++                                      supportedButtonFlags, capabilities, vendorId, productId, speakerOwner);
++}
++
++int LiSendControllerSpeakerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask,
++    uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities, uint64_t speakerOwner) {
++    return LiSendControllerArrivalEventWithIdentity(controllerNumber, activeGamepadMask, type,
++                                                     supportedButtonFlags, capabilities, 0, 0, speakerOwner);
+ }
+ 
+ int LiSendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask,
+     uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities) {
+     return sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type,
+-                                      supportedButtonFlags, capabilities, 0);
++                                      supportedButtonFlags, capabilities, 0, 0, 0);
+ }
+ 
+ int LiSendControllerTouchEvent2(uint8_t controllerNumber, uint8_t eventType, uint8_t touchpadIndex, uint32_t pointerId, float x, float y, float pressure) {
+diff --git a/src/Limelight.h b/src/Limelight.h
+index 1f5a678..f32b8d3 100644
+--- a/src/Limelight.h
++++ b/src/Limelight.h
+@@ -940,6 +940,12 @@ int LiSendMultiControllerEvent(uint8_t controllerNumber, uint16_t activeGamepadM
+ int LiSendControllerSpeakerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask,
+     uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities, uint64_t speakerOwner);
+ 
++// Report the input device's vendor and product IDs on hosts that negotiate controller identity.
++// Pass zero for an unavailable ID. speakerOwner is zero unless the speaker PCM link is active.
++int LiSendControllerArrivalEventWithIdentity(uint8_t controllerNumber, uint16_t activeGamepadMask,
++    uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities,
++    uint16_t vendorId, uint16_t productId, uint64_t speakerOwner);
++
+ int LiSendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask, uint8_t type,
+                                  uint32_t supportedButtonFlags, uint16_t capabilities);
+ 

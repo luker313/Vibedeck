@@ -18,30 +18,78 @@ connection.
 - Route-based transport detection, plus manual selection for VPNs or unusual
   networks. Detection follows the host address configured in Vibedeck.
 - Explicit Nonary Flatpak `master` selection, or a custom AppImage/executable.
+- Controller model reporting from patched Moonlight to patched Vibepollo.
+  **Automatic** virtual controller selection can distinguish a DualShock 4
+  from a DualSense, or choose the Switch Pro or Xbox One profile per player.
 - Compatibility checks for requested PyroWave/VRR options, and separate
   settings with a one-time import of existing MoonDeck pairing and profiles.
 
-**0.1.4 is a hardware-testing prerelease.** The automated checks and frontend
-build are covered; end-to-end streaming must be checked on your Deck/TV setup.
-See [scope](docs/SCOPE.md) and [verification](docs/TESTING.md).
+**v0.1.5-untested is a prerelease.** Live SteamOS-to-CachyOS streaming and
+controller behaviour on hardware still need testing. See
+[scope](docs/SCOPE.md) and [verification](docs/TESTING.md).
 
 ## Install
 
-1. Keep [Nonary/Vibepollo](https://github.com/Nonary/Vibepollo) and the standard
-   [MoonDeck Buddy](https://github.com/FrogTheFrog/moondeck-buddy) on the host.
-   Buddy API 9 is retained; no Buddy fork is needed.
-2. Install [Nonary's VRR Moonlight](https://github.com/Nonary/moonlight-qt/releases)
-   on the client. Pair it with Vibepollo and test a normal stream first. Its
-   Flatpak uses `com.moonlight_stream.Moonlight` on branch `master`.
-3. Disable upstream MoonDeck in Decky. Both plugins use the same Steam
-   shortcuts and should not run together.
-4. Download `vibedeck.zip` from this repository's **Releases**, or the
-   `vibedeck` artifact in a successful **Actions** run. Extract an Actions
-   artifact first to get the inner plugin ZIP. In Decky's developer settings,
-   use **Install Plugin from ZIP File** and select `vibedeck.zip`.
-5. Restart Steam. Open **Vibedeck → Moonlight Settings**. For an AppImage,
-   enable the custom executable option and browse to Nonary's VRR AppImage.
-   Otherwise Vibedeck explicitly launches the Flatpak's `master` branch.
+1. On the host, install the standard
+   [MoonDeck Buddy](https://github.com/FrogTheFrog/moondeck-buddy) and
+   [Nonary/Vibepollo](https://github.com/Nonary/Vibepollo). For controller
+   matching by model, use the [patched Vibepollo setup](#automatic-controller-matching).
+2. On the SteamOS client, disable upstream MoonDeck in Decky to avoid conflicts
+   over shared Steam shortcuts. Download `vibedeck.zip` from
+   [Releases](https://github.com/luker313/Vibedeck/releases). In Decky's developer
+   settings, select **Install Plugin from ZIP File** and open the ZIP.
+3. Install one of the release's x86-64 Moonlight packages using the steps below,
+   then open Moonlight and pair it with Vibepollo. Start a normal stream to
+   confirm the connection before launching through Vibedeck.
+4. Restart Steam and open **Vibedeck → Moonlight Settings** to choose the
+   client you installed.
+
+### Moonlight Flatpak
+
+Install the downloaded bundle and launch Moonlight from its download folder.
+
+```sh
+flatpak install --user --reinstall ./Moonlight-Vibedeck-v0.1.5-untested-x86_64.flatpak
+flatpak run --branch=master com.moonlight_stream.Moonlight
+```
+
+Select the Flatpak by turning **Use Nonary VRR AppImage / custom executable**
+off in Vibedeck. The bundle uses the `com.moonlight_stream.Moonlight//master` ref, so it
+replaces an existing user installation of that same ref.
+
+### Moonlight AppImage
+
+Keep the AppImage in a permanent folder and launch it from there.
+
+```sh
+chmod +x ./Moonlight-Vibedeck-v0.1.5-untested-x86_64.AppImage
+./Moonlight-Vibedeck-v0.1.5-untested-x86_64.AppImage
+```
+
+In **Vibedeck → Moonlight Settings**, enable **Use Nonary VRR AppImage / custom
+executable** and select the AppImage.
+
+### Automatic controller matching
+
+Use either patched Moonlight package on SteamOS. On CachyOS, apply and build
+the [Vibepollo source patches](patches/controller-identity/#build-the-vibepollo-host).
+Set Vibepollo's virtual gamepad to **Automatic** (`gamepad = auto`). Enable
+Moonlight's multiple-controller option to expose a separate host device for
+each player.
+
+| Client controller | CachyOS virtual profile |
+| --- | --- |
+| DualShock 4 | DualShock 4 |
+| DualSense or DualSense Edge | DualSense |
+| Switch Pro or Switch 2 Pro Controller | Switch Pro |
+| Xbox 360, One or Series controller | Xbox One |
+| Steam Controller (2026) or unknown model | Existing family and capability selection |
+
+The patched client sends its reported vendor and product IDs on controller
+connection, including hot-plugged controllers. The host logs the IDs and
+chosen profile. A manually selected host profile takes priority. When
+Steam Input exposes a virtual Xbox pad to Moonlight, the host can only
+match the identity Moonlight receives.
 
 Existing settings are imported from `~/.config/moondeck/settings.json` into
 `~/.config/vibedeck/settings.json` on first use. The original file is left
@@ -118,6 +166,8 @@ pnpm run build:plugin
 The package and checksum are written to `out/vibedeck.zip` and
 `out/vibedeck.zip.sha256`. No Docker is required for this packaging step.
 The fork retains upstream's vendored Python dependencies for the Decky runtime.
+The [controller identity patches](patches/controller-identity/) record the
+Moonlight and Vibepollo source revisions used for this prerelease.
 
 ## Troubleshooting
 

@@ -1,0 +1,21 @@
+diff --git a/src/ControllerIdentity.h b/src/ControllerIdentity.h
+new file mode 100644
+index 0000000..59ca702
+--- /dev/null
++++ b/src/ControllerIdentity.h
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include "Input.h"
++
++// Advertised in x-ss-general.featureFlags by hosts that accept this arrival.
++#define SS_FF_CONTROLLER_IDENTITY 0x00010000u
++#define SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC 0x5500000A
++
++#pragma pack(push, 1)
++typedef struct _SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET {
++    SS_CONTROLLER_ARRIVAL_PACKET arrival;
++    uint16_t vendorId;  // Little-endian USB vendor ID, including Bluetooth IDs reported by SDL.
++    uint16_t productId; // Little-endian USB product ID.
++} SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET;
++#pragma pack(pop)

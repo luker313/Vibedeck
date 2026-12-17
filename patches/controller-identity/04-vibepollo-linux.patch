@@ -1,0 +1,400 @@
+diff --git a/src/input.cpp b/src/input.cpp
+index 3c25afd..e19ae70 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -4,6 +4,7 @@
+  */
+ #include <cstdint>
+ extern "C" {
++#include <moonlight-common-c/src/ControllerIdentity.h>
+ #include <moonlight-common-c/src/Input.h>
+ #include <moonlight-common-c/src/Limelight.h>
+ }
+@@ -331,6 +332,8 @@ namespace input {
+         return packet_size_bounds_t {sizeof(SS_PEN_PACKET), sizeof(SS_PEN_PACKET)};
+       case SS_CONTROLLER_ARRIVAL_MAGIC:
+         return packet_size_bounds_t {sizeof(SS_CONTROLLER_ARRIVAL_PACKET), sizeof(SS_CONTROLLER_ARRIVAL_PACKET)};
++      case SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC:
++        return packet_size_bounds_t {sizeof(SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET), sizeof(SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET)};
+       case SS_CONTROLLER_TOUCH_MAGIC:
+         return packet_size_bounds_t {sizeof(SS_CONTROLLER_TOUCH_PACKET), sizeof(SS_CONTROLLER_TOUCH_PACKET)};
+       case SS_CONTROLLER_MOTION_MAGIC:
+@@ -633,6 +636,7 @@ namespace input {
+         print((PSS_PEN_PACKET) payload);
+         break;
+       case SS_CONTROLLER_ARRIVAL_MAGIC:
++      case SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC:
+         print((PSS_CONTROLLER_ARRIVAL_PACKET) payload);
+         break;
+       case SS_CONTROLLER_TOUCH_MAGIC:
+@@ -1277,6 +1281,11 @@ namespace input {
+       input->persist_gamepads,
+       speaker_owner,
+     };
++    if (util::endian::little(packet->header.magic) == SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC) {
++      const auto *identified = reinterpret_cast<const SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET *>(packet);
++      arrival.vendor_id = util::endian::little(identified->vendorId);
++      arrival.product_id = util::endian::little(identified->productId);
++    }
+ 
+     auto id = alloc_id(gamepadMask);
+     if (id < 0) {
+@@ -2171,6 +2180,7 @@ namespace input {
+           }
+           break;
+         case SS_CONTROLLER_ARRIVAL_MAGIC:
++        case SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC:
+           passthrough(input, (PSS_CONTROLLER_ARRIVAL_PACKET) payload);
+           break;
+         case SS_CONTROLLER_TOUCH_MAGIC:
+@@ -2275,6 +2285,7 @@ namespace input {
+       switch (packet->magic) {
+         case MULTI_CONTROLLER_MAGIC_GEN5:
+         case SS_CONTROLLER_ARRIVAL_MAGIC:
++        case SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC:
+         case SS_CONTROLLER_TOUCH_MAGIC:
+         case SS_CONTROLLER_MOTION_MAGIC:
+         case SS_CONTROLLER_BATTERY_MAGIC:
+diff --git a/src/input_validation_policy.cpp b/src/input_validation_policy.cpp
+index e9d852f..aedb0f5 100644
+--- a/src/input_validation_policy.cpp
++++ b/src/input_validation_policy.cpp
+@@ -7,6 +7,7 @@
+ #include "steam_controller_protocol.h"
+ 
+ extern "C" {
++#include <moonlight-common-c/src/ControllerIdentity.h>
+ #include <moonlight-common-c/src/Input.h>
+ }
+ 
+@@ -62,6 +63,8 @@ namespace input::validation {
+           return packet_size_bounds_t {controller_speaker_pcm::binding_size, controller_speaker_pcm::binding_size};
+         case SS_CONTROLLER_ARRIVAL_MAGIC:
+           return packet_size_bounds_t {sizeof(SS_CONTROLLER_ARRIVAL_PACKET), sizeof(SS_CONTROLLER_ARRIVAL_PACKET)};
++        case SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC:
++          return packet_size_bounds_t {sizeof(SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET), sizeof(SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET)};
+         case SS_CONTROLLER_TOUCH_MAGIC:
+           return packet_size_bounds_t {sizeof(SS_CONTROLLER_TOUCH_PACKET), sizeof(SS_CONTROLLER_TOUCH_PACKET)};
+         case SS_CONTROLLER_MOTION_MAGIC:
+diff --git a/src/platform/common.h b/src/platform/common.h
+index 93c4f89..380b87a 100644
+--- a/src/platform/common.h
++++ b/src/platform/common.h
+@@ -494,6 +494,8 @@ namespace platf {
+     std::uint32_t supportedButtons;
+     bool persist_after_disconnect = false;
+     std::uint64_t speaker_owner = 0;
++    std::uint16_t vendor_id = 0;
++    std::uint16_t product_id = 0;
+   };
+ 
+   struct gamepad_touch_t {
+diff --git a/src/platform/linux/input/gamepad_profile.h b/src/platform/linux/input/gamepad_profile.h
+new file mode 100644
+index 0000000..482f69f
+--- /dev/null
++++ b/src/platform/linux/input/gamepad_profile.h
+@@ -0,0 +1,101 @@
++#pragma once
++
++#include <cstdint>
++#include <optional>
++#include <string_view>
++
++#include <moonlight-common-c/src/Limelight.h>
++
++namespace platf::gamepad {
++
++  enum ControllerType {
++    XboxOneWired,
++    DualShock4Wired,
++    DualSenseWired,
++    SwitchProWired
++  };
++
++  struct controller_selection_t {
++    ControllerType type;
++    std::string_view reason;
++    bool matched_identity = false;
++  };
++
++  constexpr std::optional<ControllerType> controller_for_identity(std::uint16_t vendor_id, std::uint16_t product_id) {
++    switch ((std::uint32_t {vendor_id} << 16) | product_id) {
++      // Sony DualShock 4 (both revisions and the USB wireless adapter).
++      case 0x054c'05c4:
++      case 0x054c'09cc:
++      case 0x054c'0ba0:
++        return DualShock4Wired;
++      // Sony DualSense and DualSense Edge.
++      case 0x054c'0ce6:
++      case 0x054c'0df2:
++        return DualSenseWired;
++      // Nintendo Switch and Switch 2 Pro Controllers.
++      case 0x057e'2009:
++      case 0x057e'2069:
++        return SwitchProWired;
++      // Microsoft Xbox 360, One, One S, Elite and Series controllers.
++      case 0x045e'028e:
++      case 0x045e'028f:
++      case 0x045e'02d1:
++      case 0x045e'02dd:
++      case 0x045e'02e3:
++      case 0x045e'02ea:
++      case 0x045e'02fd:
++      case 0x045e'0b00:
++      case 0x045e'0b05:
++      case 0x045e'0b12:
++      case 0x045e'0b13:
++      case 0x045e'0b22:
++        return XboxOneWired;
++      default:
++        return std::nullopt;
++    }
++  }
++
++  constexpr controller_selection_t select_controller(std::string_view setting, std::uint8_t type,
++    std::uint16_t capabilities, std::uint16_t vendor_id, std::uint16_t product_id,
++    bool motion_as_ds4, bool touchpad_as_ds4) {
++    if (setting == "xone") return {XboxOneWired, "manual selection"};
++    if (setting == "ds4") return {DualShock4Wired, "manual selection"};
++    if (setting == "ds5") return {DualSenseWired, "manual selection"};
++    if (setting == "switch") return {SwitchProWired, "manual selection"};
++
++    if (const auto match = controller_for_identity(vendor_id, product_id)) {
++      return {*match, "client-reported model", true};
++    }
++
++    switch (type) {
++      case LI_CTYPE_XBOX:
++        return {XboxOneWired, "client-reported family"};
++      case LI_CTYPE_PS:
++        return {DualSenseWired, "client-reported family"};
++      case LI_CTYPE_NINTENDO:
++        return {SwitchProWired, "client-reported family"};
++    }
++    if (motion_as_ds4 && (capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO))) {
++      return {DualSenseWired, "motion sensors"};
++    }
++    if (touchpad_as_ds4 && (capabilities & LI_CCAP_TOUCHPAD)) {
++      return {DualSenseWired, "touchpad"};
++    }
++    return {XboxOneWired, "default"};
++  }
++
++  constexpr std::string_view controller_name(ControllerType type) {
++    switch (type) {
++      case XboxOneWired:
++        return "Xbox One";
++      case DualShock4Wired:
++        return "DualShock 4";
++      case DualSenseWired:
++        return "DualSense";
++      case SwitchProWired:
++        return "Switch Pro";
++    }
++    return "unknown";
++  }
++
++}  // namespace platf::gamepad
+diff --git a/src/platform/linux/input/inputtino.cpp b/src/platform/linux/input/inputtino.cpp
+index 29463a9..ccf39c9 100644
+--- a/src/platform/linux/input/inputtino.cpp
++++ b/src/platform/linux/input/inputtino.cpp
+@@ -5,6 +5,7 @@
+ // lib includes
+ #include <inputtino/input.hpp>
+ #include <libevdev/libevdev.h>
++#include <moonlight-common-c/src/ControllerIdentity.h>
+ 
+ // local includes
+ #include "inputtino_common.h"
+@@ -114,7 +115,7 @@ namespace platf {
+   }
+ 
+   platform_caps::caps_t get_capabilities() {
+-    platform_caps::caps_t caps = 0;
++    platform_caps::caps_t caps = SS_FF_CONTROLLER_IDENTITY;
+     // TODO: if has_uinput
+     caps |= platform_caps::pen_touch;
+ 
+diff --git a/src/platform/linux/input/inputtino_gamepad.cpp b/src/platform/linux/input/inputtino_gamepad.cpp
+index 09454a6..be16268 100644
+--- a/src/platform/linux/input/inputtino_gamepad.cpp
++++ b/src/platform/linux/input/inputtino_gamepad.cpp
+@@ -8,8 +8,8 @@
+ #include <libevdev/libevdev.h>
+ 
+ // local includes
+-#include "inputtino_common.h"
+ #include "ds5_haptics.h"
++#include "inputtino_common.h"
+ #include "inputtino_gamepad.h"
+ #include "inputtino_seat.h"
+ #include "src/config.h"
+@@ -70,41 +70,8 @@ namespace platf::gamepad {
+     return inputtino::PS5Joypad::create({.name = inputtino_name_for_seat("Apollo PS5 (virtual) pad"sv), .vendor_id = 0x054C, .product_id = 0x0CE6, .version = 0x8111, .device_phys = device_mac, .device_uniq = device_mac});
+   }
+ 
+-  int alloc(input_raw_t *raw, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
+-    ControllerType selectedGamepadType;
+-
+-    if (config::input.gamepad == "xone"sv) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox One controller (manual selection)"sv;
+-      selectedGamepadType = XboxOneWired;
+-    } else if (config::input.gamepad == "ds4"sv) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (manual selection)"sv;
+-      selectedGamepadType = DualShock4Wired;
+-    } else if (config::input.gamepad == "ds5"sv) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualSense 5 controller (manual selection)"sv;
+-      selectedGamepadType = DualSenseWired;
+-    } else if (config::input.gamepad == "switch"sv) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Nintendo Pro controller (manual selection)"sv;
+-      selectedGamepadType = SwitchProWired;
+-    } else if (metadata.type == LI_CTYPE_XBOX) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox One controller (auto-selected by client-reported type)"sv;
+-      selectedGamepadType = XboxOneWired;
+-    } else if (metadata.type == LI_CTYPE_PS) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 5 controller (auto-selected by client-reported type)"sv;
+-      selectedGamepadType = DualSenseWired;
+-    } else if (metadata.type == LI_CTYPE_NINTENDO) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Nintendo Pro controller (auto-selected by client-reported type)"sv;
+-      selectedGamepadType = SwitchProWired;
+-    } else if (config::input.motion_as_ds4 && (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO))) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 5 controller (auto-selected by motion sensor presence)"sv;
+-      selectedGamepadType = DualSenseWired;
+-    } else if (config::input.touchpad_as_ds4 && (metadata.capabilities & LI_CCAP_TOUCHPAD)) {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 5 controller (auto-selected by touchpad presence)"sv;
+-      selectedGamepadType = DualSenseWired;
+-    } else {
+-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox One controller (default)"sv;
+-      selectedGamepadType = XboxOneWired;
+-    }
+-
++  static int alloc_profile(input_raw_t *raw, const gamepad_id_t &id, const gamepad_arrival_t &metadata,
++    feedback_queue_t feedback_queue, ControllerType selectedGamepadType) {
+     if (selectedGamepadType == XboxOneWired || selectedGamepadType == SwitchProWired) {
+       if (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO)) {
+         BOOST_LOG(warning) << "Gamepad " << id.globalIndex << " has motion sensors, but they are not usable when emulating a joypad different from DS5"sv;
+@@ -225,6 +192,33 @@ namespace platf::gamepad {
+     return -1;
+   }
+ 
++  int alloc(input_raw_t *raw, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
++    const auto &settings = config::input;
++    const auto selection = select_controller(settings.gamepad, metadata.type, metadata.capabilities,
++      metadata.vendor_id, metadata.product_id, settings.motion_as_ds4, settings.touchpad_as_ds4);
++
++    if (metadata.vendor_id && metadata.product_id) {
++      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " reported by client as "
++                      << std::format("{:04x}:{:04x}", metadata.vendor_id, metadata.product_id);
++    }
++    BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will use " << controller_name(selection.type)
++                    << " (" << selection.reason << ')';
++
++    const int result = alloc_profile(raw, id, metadata, feedback_queue, selection.type);
++    if (!result || !selection.matched_identity) {
++      return result;
++    }
++
++    const auto fallback = select_controller(settings.gamepad, metadata.type, metadata.capabilities,
++      0, 0, settings.motion_as_ds4, settings.touchpad_as_ds4);
++    if (fallback.type == selection.type) {
++      return result;
++    }
++
++    BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will fall back to " << controller_name(fallback.type);
++    return alloc_profile(raw, id, metadata, std::move(feedback_queue), fallback.type);
++  }
++
+   void free(input_raw_t *raw, int nr) {
+     // This will call the destructor which in turn will stop the background threads for rumble and LED (and ultimately remove the joypad device)
+     raw->gamepads[nr]->joypad.reset();
+diff --git a/src/platform/linux/input/inputtino_gamepad.h b/src/platform/linux/input/inputtino_gamepad.h
+index 21ba028..6b3aef1 100644
+--- a/src/platform/linux/input/inputtino_gamepad.h
++++ b/src/platform/linux/input/inputtino_gamepad.h
+@@ -10,6 +10,7 @@
+ #include <libevdev/libevdev.h>
+ 
+ // local includes
++#include "gamepad_profile.h"
+ #include "inputtino_common.h"
+ #include "src/platform/common.h"
+ 
+@@ -17,13 +18,6 @@ using namespace std::literals;
+ 
+ namespace platf::gamepad {
+ 
+-  enum ControllerType {
+-    XboxOneWired,  ///< Xbox One Wired Controller
+-    DualShock4Wired,  ///< DualShock 4 Wired Controller
+-    DualSenseWired,  ///< DualSense Wired Controller
+-    SwitchProWired  ///< Switch Pro Wired Controller
+-  };
+-
+   int alloc(input_raw_t *raw, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue);
+ 
+   void free(input_raw_t *raw, int nr);
+diff --git a/tests/input/test_steam_attributes_forward.py b/tests/input/test_steam_attributes_forward.py
+index 8c1220c..451f48a 100644
+--- a/tests/input/test_steam_attributes_forward.py
++++ b/tests/input/test_steam_attributes_forward.py
+@@ -74,6 +74,7 @@ code = r'''
+ #include <string>
+ #include <string_view>
+ #include <vector>
++#include <moonlight-common-c/src/ControllerIdentity.h>
+ #include "src/steam_controller_protocol.h"
+ #include "src/platform/windows/vhf_gamepad_policy.h"
+ @LVG_ATTRS@
+diff --git a/tests/unit/test_input.cpp b/tests/unit/test_input.cpp
+index 2ef64a9..825f11d 100644
+--- a/tests/unit/test_input.cpp
++++ b/tests/unit/test_input.cpp
+@@ -8,10 +8,12 @@
+ #include <cstring>
+ 
+ extern "C" {
++#include <moonlight-common-c/src/ControllerIdentity.h>
+ #include <moonlight-common-c/src/Input.h>
+ }
+ 
+ #include <src/input_validation_policy.h>
++#include <src/platform/linux/input/gamepad_profile.h>
+ #include <src/steam_controller_protocol.h>
+ #include <src/controller_speaker_pcm.h>
+ 
+@@ -155,3 +157,33 @@ TEST(InputValidation, SteamAttributesRequireExactWireSize) {
+   write_u32_be(bytes, 0, bytes.size() - 4);
+   EXPECT_FALSE(input::validation::validate_packet(bytes));
+ }
++
++TEST(InputValidation, ControllerIdentityRequiresExactWireSize) {
++  SS_CONTROLLER_IDENTIFIED_ARRIVAL_PACKET packet {};
++  auto bytes = packet_bytes(packet);
++  write_u32_be(bytes, 0, bytes.size() - 4);
++  write_u32_le(bytes, 4, SS_CONTROLLER_IDENTIFIED_ARRIVAL_MAGIC);
++  ASSERT_TRUE(input::validation::validate_packet(bytes));
++
++  bytes.pop_back();
++  write_u32_be(bytes, 0, bytes.size() - 4);
++  EXPECT_FALSE(input::validation::validate_packet(bytes));
++
++  bytes.resize(sizeof(packet) + 1);
++  write_u32_be(bytes, 0, bytes.size() - 4);
++  EXPECT_FALSE(input::validation::validate_packet(bytes));
++}
++
++TEST(GamepadProfile, LinuxAutoUsesClientModelAndKeepsFamilyFallbacks) {
++  using namespace platf::gamepad;
++
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_PS, 0, 0x054c, 0x09cc, false, false).type, DualShock4Wired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_PS, 0, 0x054c, 0x0df2, false, false).type, DualSenseWired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_UNKNOWN, 0, 0x057e, 0x2069, false, false).type, SwitchProWired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_UNKNOWN, LI_CCAP_GYRO, 0x045e, 0x0b13, true, false).type, XboxOneWired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_PS, 0, 0, 0, false, false).type, DualSenseWired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_NINTENDO, 0, 0, 0, false, false).type, SwitchProWired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_UNKNOWN, LI_CCAP_TOUCHPAD, 0, 0, false, true).type, DualSenseWired);
++  EXPECT_EQ(select_controller("auto", LI_CTYPE_STEAM, 0, 0x28de, 0x1302, false, false).type, XboxOneWired);
++  EXPECT_EQ(select_controller("xone", LI_CTYPE_PS, 0, 0x054c, 0x09cc, false, false).type, XboxOneWired);
++}

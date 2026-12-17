@@ -1,0 +1,31 @@
+diff --git a/app/streaming/input/gamepad.cpp b/app/streaming/input/gamepad.cpp
+index aa25078..5905e2b 100644
+--- a/app/streaming/input/gamepad.cpp
++++ b/app/streaming/input/gamepad.cpp
+@@ -584,7 +584,10 @@ void SdlInputHandler::sendControllerArrival(GamepadState* state)
+     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                 "Sending controller arrival: player %d type %u caps 0x%x buttons 0x%x",
+                 state->index, type, capabilities, supportedButtonFlags);
+-    LiSendControllerSpeakerArrivalEvent(state->index, m_GamepadMask, type, supportedButtonFlags, capabilities, speakerOwner);
++    LiSendControllerArrivalEventWithIdentity(
++        state->index, m_GamepadMask, type, supportedButtonFlags, capabilities,
++        SDL_GameControllerGetVendor(state->controller), SDL_GameControllerGetProduct(state->controller),
++        speakerOwner);
+ #else
+     Q_UNUSED(state);
+ #endif
+diff --git a/app/streaming/input/steamcontroller/steamcontrollerhost.cpp b/app/streaming/input/steamcontroller/steamcontrollerhost.cpp
+index aa389f2..1d55c11 100644
+--- a/app/streaming/input/steamcontroller/steamcontrollerhost.cpp
++++ b/app/streaming/input/steamcontroller/steamcontrollerhost.cpp
+@@ -120,7 +120,9 @@ void SteamControllerHost::announce(uint8_t controllerNumber, const std::shared_p
+         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                     "Sending controller arrival: player %d type %u caps 0x%x buttons 0x%x (Steam Controller %s, mask 0x%x)",
+                     controllerNumber, LI_CTYPE_STEAM, capabilities, supported, link->name().c_str(), r.mask);
+-        LiSendControllerArrivalEvent(controllerNumber, r.mask, LI_CTYPE_STEAM, supported, capabilities);
++        LiSendControllerArrivalEventWithIdentity(
++            controllerNumber, r.mask, LI_CTYPE_STEAM, supported, capabilities,
++            SteamController::VENDOR_VALVE, link->productId(), 0);
+     }
+     // Resend state and pad DOWNs; attributes and battery right after the arrival when known
+     // (the link calls back into linkAttributes()/linkBattery(), which look the number up).
