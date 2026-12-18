@@ -29,3 +29,36 @@ index aa389f2..1d55c11 100644
      }
      // Resend state and pad DOWNs; attributes and battery right after the arrival when known
      // (the link calls back into linkAttributes()/linkBattery(), which look the number up).
+diff --git a/tests/steamcontroller/tst_steamcontroller.cpp b/tests/steamcontroller/tst_steamcontroller.cpp
+index 88c1b3ea..d75fe54e 100644
+--- a/tests/steamcontroller/tst_steamcontroller.cpp
++++ b/tests/steamcontroller/tst_steamcontroller.cpp
+@@ -39,8 +39,15 @@ static std::vector<HostTouch> g_HostTouches;
+ struct HostMotion { uint8_t number, type; float x, y, z; };
+ static std::vector<HostMotion> g_HostMotionLog;
+ static int g_HostMotions;
++struct HostArrival { uint8_t number, type; uint16_t vendor, product; };
++static HostArrival g_HostArrival {};
+ extern "C" {
+-int LiSendControllerArrivalEvent(uint8_t, uint16_t, uint8_t, uint32_t, uint16_t) { return 0; }
++int LiSendControllerArrivalEventWithIdentity(uint8_t number, uint16_t, uint8_t type, uint32_t, uint16_t,
++    uint16_t vendor, uint16_t product, uint64_t)
++{
++    g_HostArrival = {number, type, vendor, product};
++    return 0;
++}
+ int LiSendMultiControllerEvent(uint8_t number, uint16_t mask, int flags, unsigned char lt, unsigned char rt, short lsX, short lsY, short rsX, short rsY)
+ {
+     g_HostStates.push_back({number, mask, flags, lt, rt, lsX, lsY, rsX, rsY});
+@@ -856,7 +863,11 @@ static void testHostFeedbackGeneration()
+     auto link = std::make_shared<SteamControllerLink>(1000, info,
+         std::unique_ptr<SteamHidDevice>(new FakeDevice(device)), SteamControllerConfig{}, 500, &host);
+     input(*link, state(0x45));
++    g_HostArrival = {};
+     host.announce(0, link, link->generation());
++    check(g_HostArrival.number == 0 && g_HostArrival.type == LI_CTYPE_STEAM &&
++          g_HostArrival.vendor == VENDOR_VALVE && g_HostArrival.product == PRODUCT_PUCK,
++          "host receives the announced Steam Controller vendor, product and player");
+     auto effect = pulse(0, 1);
+     SteamControllerHost::clSteamHaptic(0, (uint8_t)effect.size(), effect.data());
+     check(link->queuedOutputs() == 1, "announced generation accepts host haptic feedback");
