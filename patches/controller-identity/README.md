@@ -58,6 +58,29 @@ Build the client using the [Moonlight Qt Linux build instructions](https://githu
 or install one of the Moonlight packages from the
 [Vibedeck prerelease](https://github.com/luker313/Vibedeck/releases).
 
+## Install the CachyOS host
+
+The [Vibedeck prerelease](https://github.com/luker313/Vibedeck/releases/tag/v0.1.5-untested) includes an
+x86-64 host package built from the pinned Vibepollo 2.18.9-era source with NVIDIA
+encoding support. Installing it over a newer nightly switches the host to
+this version.
+
+Run this on your CachyOS host to download, verify, and install the package.
+
+```sh
+curl --fail --location --remote-name-all \
+  https://github.com/luker313/Vibedeck/releases/download/v0.1.5-untested/vibepollo-2.18.9-1.1-x86_64.pkg.tar.zst \
+  https://github.com/luker313/Vibedeck/releases/download/v0.1.5-untested/vibepollo-2.18.9-1.1-x86_64.pkg.tar.zst.sha256 &&
+sha256sum --check vibepollo-2.18.9-1.1-x86_64.pkg.tar.zst.sha256 &&
+curl --fail --location --output ./vibepollo-install.sh \
+  https://raw.githubusercontent.com/Nonary/Vibepollo/227cd5ef792e80fdbaf23a281bd705a392ad67be/scripts/linux_install.sh &&
+sudo bash ./vibepollo-install.sh --package ./vibepollo-2.18.9-1.1-x86_64.pkg.tar.zst
+```
+
+Set Vibepollo's virtual gamepad to **Automatic** and connect with either of
+the patched Moonlight clients. The package is part of the untested prerelease.
+Live streaming and physical controllers still need testing.
+
 ## Build the Vibepollo host
 
 The packaged Moonlight client pairs with host patches `01` and `04`. Run
