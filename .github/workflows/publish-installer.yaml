@@ -1,0 +1,101 @@
+name: Publish the Vibedeck installer
+
+on:
+  push:
+    branches: [release-installer]
+    paths:
+      - install-vibedeck.py
+      - .github/workflows/publish-installer.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'luker313/Vibedeck'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: vibedeck-installer-release
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check the installer and published packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile install-vibedeck.py
+          python3 install-vibedeck.py --help
+          installer_tag=$(python3 -c 'import runpy; print(runpy.run_path("install-vibedeck.py")["RELEASE_TAG"])')
+          [[ "$installer_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-untested$ ]]
+          printf 'INSTALLER_TAG=%s\n' "$installer_tag" >> "$GITHUB_ENV"
+          gh release view "$installer_tag" --json assets,body,isDraft,isPrerelease > release.json
+          jq -e --arg tag "$installer_tag" '
+            .isPrerelease and (.isDraft | not) and
+            (.assets | map(.name)) as $assets |
+            (["vibedeck.zip", "SHA256SUMS",
+              ("Moonlight-Vibedeck-" + $tag + "-x86_64.AppImage"),
+              ("Moonlight-Vibedeck-" + $tag + "-x86_64.flatpak")] - $assets | length == 0)
+          ' release.json >/dev/null
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import runpy
+          import tempfile
+          from unittest.mock import patch
+
+          installer = runpy.run_path("install-vibedeck.py")
+          release = json.loads(Path("release.json").read_text())
+          host_package = installer["HOST_PACKAGE"]
+          assets = {asset["name"] for asset in release["assets"]}
+          assert {host_package, host_package + ".sha256"} <= assets
+          with tempfile.TemporaryDirectory() as workspace:
+              temp = Path(workspace)
+              archive = installer["release_file"](temp, "vibedeck.zip", "SHA256SUMS")
+              plugin = installer["extract_plugin"](archive, temp)
+              assert (plugin / "python/moondeckrun.sh").stat().st_mode & 0o100
+              with patch.object(Path, "home", return_value=temp / "fresh-user"):
+                  _, settings, migrated = installer["load_client_settings"](plugin)
+                  assert settings is None and not migrated
+          PY
+
+      - name: Attach the installer and add the quick install command
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum install-vibedeck.py > install-vibedeck.py.sha256
+          for asset in install-vibedeck.py install-vibedeck.py.sha256; do
+            if jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' release.json >/dev/null; then
+              gh release download "$INSTALLER_TAG" --pattern "$asset" --dir prior
+              cmp "$asset" "prior/$asset"
+            else
+              gh release upload "$INSTALLER_TAG" "$asset"
+            fi
+          done
+          gh release download "$INSTALLER_TAG" --pattern 'install-vibedeck.py*' --dir published
+          cmp install-vibedeck.py published/install-vibedeck.py
+          cmp install-vibedeck.py.sha256 published/install-vibedeck.py.sha256
+          (cd published && sha256sum --check install-vibedeck.py.sha256)
+
+          gh release view "$INSTALLER_TAG" --json body --jq .body > previous-notes.md
+          if ! grep -Fqx '### Quick install' previous-notes.md; then
+            {
+              printf '### Quick install\n\n'
+              printf 'Run the same command on your CachyOS host and in SteamOS Desktop Mode on the client. Enter your sudo password when prompted.\n\n'
+              printf '\x60\x60\x60sh\n'
+              printf 'curl -fLO https://github.com/%s/releases/download/%s/install-vibedeck.py && python3 ./install-vibedeck.py\n' \
+                "$GH_REPO" "$INSTALLER_TAG"
+              printf '\x60\x60\x60\n\n'
+              printf 'For individual packages, use the Assets below and the [manual install guide](https://github.com/%s#manual-install).\n\n' "$GH_REPO"
+              cat previous-notes.md
+            } > release-notes.md
+            gh release edit "$INSTALLER_TAG" --notes-file release-notes.md
+          fi

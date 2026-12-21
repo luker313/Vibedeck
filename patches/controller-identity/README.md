@@ -65,7 +65,9 @@ x86-64 host package built from the pinned Vibepollo 2.18.9-era source with NVIDI
 encoding support. Installing it over a newer nightly switches the host to
 this version.
 
-Run this on your CachyOS host to download, verify, and install the package.
+Use the [one-command installer](../../README.md#install) to set up Vibepollo and
+MoonDeck Buddy together. For a manual install, run this on the CachyOS host
+to download, verify, and install the Vibepollo package.
 
 ```sh
 curl --fail --location --remote-name-all \
