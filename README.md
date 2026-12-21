@@ -18,9 +18,10 @@ connection.
 - Route-based transport detection, plus manual selection for VPNs or unusual
   networks. Detection follows the host address configured in Vibedeck.
 - Explicit Nonary Flatpak `master` selection, or a custom AppImage/executable.
-- Controller model reporting from patched Moonlight to patched Vibepollo.
-  **Automatic** virtual controller selection can distinguish a DualShock 4
-  from a DualSense, or choose the Switch Pro or Xbox One profile per player.
+- Per-player controller model matching with patched Moonlight and a
+  [Vibepollo host built from source](#automatic-controller-matching).
+  **Automatic** can distinguish a DualShock 4 from a DualSense or select
+  the Switch Pro or Xbox One profile.
 - Compatibility checks for requested PyroWave/VRR options, and separate
   settings with a one-time import of existing MoonDeck pairing and profiles.
 
@@ -71,8 +72,10 @@ executable** and select the AppImage.
 
 ### Automatic controller matching
 
-Use either patched Moonlight package on SteamOS. On CachyOS, apply and build
-the [Vibepollo source patches](patches/controller-identity/#build-the-vibepollo-host).
+The v0.1.5-untested release provides patched Moonlight packages for SteamOS.
+Vibepollo is available as source patches. On CachyOS, follow the
+[host build instructions](patches/controller-identity/#build-the-vibepollo-host)
+using the pinned Vibepollo revision.
 Set Vibepollo's virtual gamepad to **Automatic** (`gamepad = auto`). Enable
 Moonlight's multiple-controller option to expose a separate host device for
 each player.
