@@ -90,6 +90,7 @@ jobs:
           recipe_path = package / "PKGBUILD"
           recipe = recipe_path.read_text()
           patches = ("01-controller-identity-protocol.patch", "04-vibepollo-linux.patch")
+          source_directory = '${srcdir}'
           submodules = '    git -c submodule.fetchJobs="${BUILD_JOBS:-2}" submodule update --recursive --init --depth 1\n'
           if recipe.count(submodules) != 1 or recipe.count("\npkgrel=1\n") != 1:
               raise SystemExit("The pinned upstream package recipe has changed.")
@@ -99,8 +100,8 @@ jobs:
               submodules
               + '    test "$(git -C third-party/moonlight-common-c rev-parse HEAD)" = '
               + '4ea115e8d23d1ca055a2aa8ddcfb601b705b3323 || return 1\n'
-              + f'    git -C third-party/moonlight-common-c apply "${{srcdir}}/{patches[0]}" || return 1\n'
-              + f'    git apply "${{srcdir}}/{patches[1]}" || return 1\n',
+              + f'    git -C third-party/moonlight-common-c apply "{source_directory}/{patches[0]}" || return 1\n'
+              + f'    git apply "{source_directory}/{patches[1]}" || return 1\n',
           )
           recipe += '\nsource+=(' + " ".join(f"'{name}'" for name in patches) + ')\n'
           recipe += 'sha256sums+=(' + " ".join(
