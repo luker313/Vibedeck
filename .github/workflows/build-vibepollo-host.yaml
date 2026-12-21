@@ -1,0 +1,198 @@
+name: Build the patched Vibepollo host
+
+on:
+  push:
+    branches: [build-vibepollo-controller-host]
+    paths: [.github/workflows/build-vibepollo-host.yaml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibedeck-vibepollo-host-package
+  cancel-in-progress: false
+
+env:
+  CLONE_URL: https://github.com/Nonary/Vibepollo.git
+  COMMIT: 227cd5ef792e80fdbaf23a281bd705a392ad67be
+  BRANCH: master
+  BUILD_VERSION: '2.18.9'
+  RELEASE_TAG: v0.1.5-untested
+  HOST_PACKAGE: vibepollo-2.18.9-1.1-x86_64.pkg.tar.zst
+
+jobs:
+  build:
+    name: Build the Arch Linux host package
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: archlinux/archlinux:base-devel
+    steps:
+      - name: Install the Arch build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          pacman -Syy --disable-download-timeout --needed --noconfirm archlinux-keyring
+          pacman -Syu --disable-download-timeout --needed --noconfirm \
+            base-devel cmake curl git python
+          pacman -Scc --noconfirm
+          useradd --create-home builder
+          printf '%s\n' 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' >/etc/sudoers.d/builder
+          chmod 0440 /etc/sudoers.d/builder
+
+      - name: Install the CUDA-compatible Arch compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d)
+          version=14.3.1+r416+g44d5743651c4-2
+          for package in gcc14-libs gcc14; do
+            archive="${package}-${version}-x86_64.pkg.tar.zst"
+            url="https://archive.archlinux.org/packages/g/${package}/${archive}"
+            curl --fail --location --retry 3 "$url" --output "$stage/$archive"
+            curl --fail --location --retry 3 "$url.sig" --output "$stage/$archive.sig"
+            pacman-key --verify "$stage/$archive.sig" "$stage/$archive"
+          done
+          pacman -U --needed --noconfirm "$stage"/*.pkg.tar.zst
+
+      - name: Check out the released controller patches
+        uses: actions/checkout@v6
+        with:
+          ref: acadc98976ed44beaf94fd84342542d053c7ddb6
+          path: vibedeck
+          persist-credentials: false
+
+      - name: Check out the pinned Vibepollo source
+        uses: actions/checkout@v6
+        with:
+          repository: Nonary/Vibepollo
+          ref: ${{ env.COMMIT }}
+          path: host
+          persist-credentials: false
+
+      - name: Prepare the upstream Arch recipe with the host patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C host rev-parse HEAD)" = "$COMMIT"
+          git -C host submodule update --init --depth 1 -- \
+            third-party/libvirtualdisplay-linux third-party/libvirtualgamepad
+          cmake -S host -B generated -DSUNSHINE_CONFIGURE_ONLY=ON -DSUNSHINE_CONFIGURE_PKGBUILD=ON
+          mkdir pkg
+          cp generated/PKGBUILD generated/vibepollo.install pkg/
+          cp vibedeck/patches/controller-identity/{01-controller-identity-protocol,04-vibepollo-linux}.patch pkg/
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+
+          package = Path("pkg")
+          recipe_path = package / "PKGBUILD"
+          recipe = recipe_path.read_text()
+          patches = ("01-controller-identity-protocol.patch", "04-vibepollo-linux.patch")
+          submodules = '    git -c submodule.fetchJobs="${BUILD_JOBS:-2}" submodule update --recursive --init --depth 1\n'
+          if recipe.count(submodules) != 1 or recipe.count("\npkgrel=1\n") != 1:
+              raise SystemExit("The pinned upstream package recipe has changed.")
+          recipe = recipe.replace("\npkgrel=1\n", "\npkgrel=1.1\n")
+          recipe = recipe.replace(
+              submodules,
+              submodules
+              + '    test "$(git -C third-party/moonlight-common-c rev-parse HEAD)" = '
+              + '4ea115e8d23d1ca055a2aa8ddcfb601b705b3323 || return 1\n'
+              + f'    git -C third-party/moonlight-common-c apply "${{srcdir}}/{patches[0]}" || return 1\n'
+              + f'    git apply "${{srcdir}}/{patches[1]}" || return 1\n',
+          )
+          recipe += '\nsource+=(' + " ".join(f"'{name}'" for name in patches) + ')\n'
+          recipe += 'sha256sums+=(' + " ".join(
+              f"'{sha256((package / name).read_bytes()).hexdigest()}'" for name in patches
+          ) + ')\n'
+          recipe_path.write_text(recipe)
+          PY
+          bash -n pkg/PKGBUILD
+          chown -R builder:builder host pkg
+          sudo -u builder bash host/scripts/seed-linux-package-source.sh \
+            "$PWD/host" "$PWD/pkg/vibepollo" "$CLONE_URL" "$COMMIT"
+
+      - name: Build and check the Vibepollo host package
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(python3 host/scripts/linux-build-budget.py --jobs)
+          source_tree=$(git -c safe.directory="$PWD/host" -C host rev-parse "$COMMIT^{tree}")
+          printf 'MAKEFLAGS="-j%s"\nLTOFLAGS="-flto=1"\n' "$jobs" >> /etc/makepkg.conf
+          cd pkg
+          sudo -u builder env _use_cuda=true _build_tests=ON \
+            _validation_expected_tree="$source_tree" BUILD_JOBS="$jobs" \
+            CMAKE_BUILD_PARALLEL_LEVEL="$jobs" \
+            makepkg --syncdeps --holdver --noconfirm
+
+          metadata=$(bsdtar -xOf "$HOST_PACKAGE" .PKGINFO)
+          files=$(bsdtar -tf "$HOST_PACKAGE")
+          grep -qx 'pkgname = vibepollo' <<< "$metadata"
+          grep -qx 'pkgver = 2.18.9-1.1' <<< "$metadata"
+          grep -qx 'arch = x86_64' <<< "$metadata"
+          grep -qx 'usr/bin/vibepollo' <<< "$files"
+          grep -qx 'usr/lib/systemd/system/vibepollo.service' <<< "$files"
+          grep -qx 'usr/src/vibeshine-drm-[^/]*/dkms.conf' <<< "$files"
+          mkdir ../release-assets
+          cp "$HOST_PACKAGE" ../release-assets/
+          cd ../release-assets
+          sha256sum "$HOST_PACKAGE" > "$HOST_PACKAGE.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vibepollo-controller-host
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    name: Add the host to the untested prerelease
+    if: github.repository == 'luker313/Vibedeck'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: vibepollo-controller-host
+          path: release-assets
+      - name: Attach and verify the host package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum --check "$HOST_PACKAGE.sha256"
+          gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,assets,body > release.json
+          jq -e '.isPrerelease and (.isDraft | not)' release.json >/dev/null
+          for asset in "$HOST_PACKAGE" "$HOST_PACKAGE.sha256"; do
+            if jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' release.json >/dev/null; then
+              mkdir -p existing
+              gh release download "$RELEASE_TAG" --dir existing --pattern "$asset"
+              cmp "$asset" "existing/$asset"
+            else
+              gh release upload "$RELEASE_TAG" "$asset"
+            fi
+          done
+          mkdir published
+          gh release download "$RELEASE_TAG" --dir published --pattern "$HOST_PACKAGE" --pattern "$HOST_PACKAGE.sha256"
+          cmp "$HOST_PACKAGE.sha256" "published/$HOST_PACKAGE.sha256"
+          (cd published && sha256sum --check "$HOST_PACKAGE.sha256")
+
+          jq -r .body release.json > release-notes.md
+          if ! grep -Fqx '### CachyOS host package' release-notes.md; then
+            {
+              printf '\n### CachyOS host package\n\n'
+              printf 'Download [%s](https://github.com/%s/releases/download/%s/%s) on your CachyOS host. ' \
+                "$HOST_PACKAGE" "$GH_REPO" "$RELEASE_TAG" "$HOST_PACKAGE"
+              printf 'This x86-64 package uses the Vibepollo 2.18.9 source base and the matching controller patches. '
+              printf 'Installing it over a later nightly changes the host to this version.\n\n'
+              printf 'Install it with the [Vibepollo native installer](https://github.com/Nonary/Vibepollo/blob/%s/docs/linux/install.md). ' "$COMMIT"
+              printf 'After installation, set the virtual gamepad to **Automatic** and use either patched Moonlight client. '
+              printf 'A live SteamOS-to-CachyOS controller test is still pending.\n'
+            } >> release-notes.md
+            gh release edit "$RELEASE_TAG" --notes-file release-notes.md
+          fi
