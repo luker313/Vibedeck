@@ -38,13 +38,6 @@ jobs:
           [[ "$installer_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-untested$ ]]
           printf 'INSTALLER_TAG=%s\n' "$installer_tag" >> "$GITHUB_ENV"
           gh release view "$installer_tag" --json assets,body,isDraft,isPrerelease > release.json
-          jq -e --arg tag "$installer_tag" '
-            .isPrerelease and (.isDraft | not) and
-            (.assets | map(.name)) as $assets |
-            (["vibedeck.zip", "SHA256SUMS",
-              ("Moonlight-Vibedeck-" + $tag + "-x86_64.AppImage"),
-              ("Moonlight-Vibedeck-" + $tag + "-x86_64.flatpak")] - $assets | length == 0)
-          ' release.json >/dev/null
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -53,10 +46,19 @@ jobs:
           from unittest.mock import patch
 
           installer = runpy.run_path("install-vibedeck.py")
+          tag = installer["RELEASE_TAG"]
           release = json.loads(Path("release.json").read_text())
+          if release["isDraft"] or not release["isPrerelease"]:
+              raise SystemExit("Expected a published Vibedeck prerelease.")
           host_package = installer["HOST_PACKAGE"]
           assets = {asset["name"] for asset in release["assets"]}
-          assert {host_package, host_package + ".sha256"} <= assets
+          required = {
+              host_package, host_package + ".sha256", "vibedeck.zip", "SHA256SUMS",
+              f"Moonlight-Vibedeck-{tag}-x86_64.AppImage",
+              f"Moonlight-Vibedeck-{tag}-x86_64.flatpak",
+          }
+          if missing := required - assets:
+              raise SystemExit(f"Missing release assets: {', '.join(sorted(missing))}")
           with tempfile.TemporaryDirectory() as workspace:
               temp = Path(workspace)
               archive = installer["release_file"](temp, "vibedeck.zip", "SHA256SUMS")
